@@ -40,6 +40,29 @@ internal enum class RecoveryTimeoutRetryOutcome {
 }
 
 internal object RecoveryWindowResolver {
+    const val DEFAULT_WINDOW_MS = 6_000L
+    const val CLASSIC_BLUETOOTH_WINDOW_MS = 10_000L
+    const val BLE_AUDIO_WINDOW_MS = 15_000L
+
+    private const val TYPE_BLUETOOTH_SCO = 7
+    private const val TYPE_BLUETOOTH_A2DP = 8
+    private const val TYPE_HEARING_AID = 23
+    private const val TYPE_BLE_HEADSET = 26
+
+    fun resolveWindowDurationMs(deviceType: Int?): Long {
+        return when (deviceType) {
+            TYPE_BLE_HEADSET,
+            TYPE_HEARING_AID,
+            -> BLE_AUDIO_WINDOW_MS
+
+            TYPE_BLUETOOTH_SCO,
+            TYPE_BLUETOOTH_A2DP,
+            -> CLASSIC_BLUETOOTH_WINDOW_MS
+
+            else -> DEFAULT_WINDOW_MS
+        }
+    }
+
     fun resolveTimeoutRetry(input: RecoveryTimeoutRetryInput): RecoveryTimeoutRetryOutcome {
         if (!input.hasHeadset || !input.hasCommunicationHeadset) {
             return RecoveryTimeoutRetryOutcome.SKIP

@@ -183,6 +183,38 @@ class RecoveryWindowResolverTest {
         assertEquals(RecoveryTimeoutRetryOutcome.SKIP, outcome)
     }
 
+    @Test
+    fun `uses longer bounded recovery window for classic bluetooth and ble audio`() {
+        assertEquals(
+            RecoveryWindowResolver.DEFAULT_WINDOW_MS,
+            RecoveryWindowResolver.resolveWindowDurationMs(null),
+        )
+        assertEquals(
+            RecoveryWindowResolver.DEFAULT_WINDOW_MS,
+            RecoveryWindowResolver.resolveWindowDurationMs(3), // TYPE_WIRED_HEADSET
+        )
+        assertEquals(
+            RecoveryWindowResolver.DEFAULT_WINDOW_MS,
+            RecoveryWindowResolver.resolveWindowDurationMs(22), // TYPE_USB_HEADSET
+        )
+        assertEquals(
+            RecoveryWindowResolver.CLASSIC_BLUETOOTH_WINDOW_MS,
+            RecoveryWindowResolver.resolveWindowDurationMs(7), // TYPE_BLUETOOTH_SCO
+        )
+        assertEquals(
+            RecoveryWindowResolver.CLASSIC_BLUETOOTH_WINDOW_MS,
+            RecoveryWindowResolver.resolveWindowDurationMs(8), // TYPE_BLUETOOTH_A2DP
+        )
+        assertEquals(
+            RecoveryWindowResolver.BLE_AUDIO_WINDOW_MS,
+            RecoveryWindowResolver.resolveWindowDurationMs(26), // TYPE_BLE_HEADSET
+        )
+        assertEquals(
+            RecoveryWindowResolver.BLE_AUDIO_WINDOW_MS,
+            RecoveryWindowResolver.resolveWindowDurationMs(23), // TYPE_HEARING_AID
+        )
+    }
+
     private fun input(
         timedOut: Boolean = false,
         hasHeadset: Boolean = true,

@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Build
 import android.os.HandlerThread
@@ -110,7 +111,6 @@ class AudioRouteMonitor(private val context: Context) {
         private const val MODE_REACQUIRE_DELAY_MS = 250L
         private const val RECOVERY_POLL_MS = 500L
         private const val RECOVERY_TIMEOUT_RETRY_VERIFY_DELAY_MS = 400L
-        private const val RECOVERY_WINDOW_MS = 6000L
         private const val RELEASE_PROBE_POLL_MS = 100L
         private const val RELEASE_PROBE_WINDOW_MS = 1800L
         private const val REQUIRED_STABLE_HITS = 3
@@ -171,6 +171,13 @@ class AudioRouteMonitor(private val context: Context) {
     private var lastRestoreRequestAccepted = false
     private var classicBluetoothState = ClassicBluetoothState()
     private var lastBuiltinRouteEvidenceAtElapsedMs = 0L
+    private var lastPlaybackSummary = PlaybackActivitySummary()
+    private var lastPredictedAccessibilityRoute = PredictedAccessibilityRoute.UNAVAILABLE
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
+            handlePlaybackConfigChanged(configs)
+        }
+    }
     private val statusListeners = linkedSetOf<(GuardStatus) -> Unit>()
     private val fixLogListeners = linkedSetOf<() -> Unit>()
     private val enhancedStateListeners = linkedSetOf<(EnhancedState) -> Unit>()
@@ -357,6 +364,20 @@ class AudioRouteMonitor(private val context: Context) {
             }
 
             if (device?.type in BUILTIN_TYPES) {
+                val predictedRoute = queryPredictedAccessibilityRoute(headset)
+                lastPredictedAccessibilityRoute = predictedRoute
+                if (!enhancedModeEnabled &&
+                    pollingMode == PollingMode.IDLE &&
+                    predictedRoute == PredictedAccessibilityRoute.HEADSET
+                ) {
+                    Log.i(
+                        TAG,
+                        "Communication device is built-in (${builtinDeviceName(device?.type)}), " +
+                            "but predicted accessibility route remains on headset; skipping reclaim"
+                    )
+                    reportStatus(currentStableRouteStatus(headset))
+                    return@OnCommunicationDeviceChangedListener
+                }
                 if (shouldCaptureRelatedAppHintForBuiltInRoute()) {
                     relatedAppTracker.recordInterference()
                 }
@@ -386,7 +407,7 @@ class AudioRouteMonitor(private val context: Context) {
                         preferredOutputDevice = headset,
                         reason = "检测到声道被劫持到${builtinDeviceName(device?.type)}"
                     )
-                    startRecoveryWindow("回调检测到路由劫持")
+                    startRecoveryWindow("回调检测到路由劫持", headset)
                 }
             } else {
                 confirmRestoredRoute(device)
@@ -1179,19 +1200,23 @@ class AudioRouteMonitor(private val context: Context) {
         syncClassicBluetoothSoftGuard("退出增强观察")
     }
 
-    private fun startRecoveryWindow(reason: String) {
+    private fun startRecoveryWindow(
+        reason: String,
+        headset: AudioDeviceInfo? = null,
+    ) {
         if (!running || shouldSuspendForCall(audioManager.mode)) return
         cancelRecoveryRetryVerification()
         stopClassicBluetoothConfirm("切换到恢复观察窗口", announce = false)
         stopClassicBluetoothStartupObservation("切换到恢复观察窗口", announce = false)
         val currentComm = audioManager.communicationDevice?.productName
-        val currentHeadset = findConnectedHeadset()?.productName
+        val resolvedHeadset = headset ?: findConnectedHeadset()
+        val windowMs = RecoveryWindowResolver.resolveWindowDurationMs(resolvedHeadset?.type)
         addLog(
-            "进入恢复观察窗口: $reason, comm=$currentComm, headset=$currentHeadset",
+            "进入恢复观察窗口: $reason, comm=$currentComm, headset=${resolvedHeadset?.productName}, window=${windowMs}ms",
             code = FixEventCode.RECOVERY_WINDOW_STARTED,
         )
         pollingMode = PollingMode.RECOVERY_WINDOW
-        recoveryDeadlineMs = SystemClock.elapsedRealtime() + RECOVERY_WINDOW_MS
+        recoveryDeadlineMs = SystemClock.elapsedRealtime() + windowMs
         stableHitCount = 0
         handler.removeCallbacks(pollingRunnable)
         handler.post(pollingRunnable)
@@ -1272,6 +1297,7 @@ class AudioRouteMonitor(private val context: Context) {
                 commDeviceListener
             )
             audioManager.registerAudioDeviceCallback(deviceCallback, handler)
+            audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
             registerModeListenerIfNeeded()
             reportModeResidueIfNeeded(audioManager.mode)
             addLog(
@@ -1304,7 +1330,7 @@ class AudioRouteMonitor(private val context: Context) {
                         preferredOutputDevice = headset,
                         reason = "启动时检测到声道仍在${builtinDeviceName(audioManager.communicationDevice?.type)}"
                     )
-                    startRecoveryWindow("启动阶段检测到内建设备")
+                    startRecoveryWindow("启动阶段检测到内建设备", headset)
                 }
             } else {
                 reportStatus(GuardStatus.NORMAL)
@@ -1333,6 +1359,9 @@ class AudioRouteMonitor(private val context: Context) {
                 relatedAppTracker.stop()
                 audioManager.removeOnCommunicationDeviceChangedListener(commDeviceListener)
                 audioManager.unregisterAudioDeviceCallback(deviceCallback)
+                audioManager.unregisterAudioPlaybackCallback(playbackCallback)
+                lastPlaybackSummary = PlaybackActivitySummary()
+                lastPredictedAccessibilityRoute = PredictedAccessibilityRoute.UNAVAILABLE
                 clearCommunicationDeviceSafely()
                 updateEnhancedState(EnhancedState.DISABLED)
                 addLog(
@@ -1573,6 +1602,91 @@ class AudioRouteMonitor(private val context: Context) {
         } catch (exception: RuntimeException) {
             Log.w(TAG, "Accessibility route prediction unavailable", exception)
             null
+        }
+    }
+
+    private fun queryPredictedAccessibilityRoute(
+        targetHeadset: AudioDeviceInfo,
+    ): PredictedAccessibilityRoute {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return PredictedAccessibilityRoute.UNAVAILABLE
+        }
+        val predicted = try {
+            val attributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            // Predicts accessibility attribute routing only; never proves TalkBack's actual output.
+            audioManager.getAudioDevicesForAttributes(attributes)
+                .map { PredictedDeviceSnapshot(id = it.id, type = it.type) }
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Accessibility route prediction unavailable", exception)
+            null
+        }
+        return AccessibilityRouteEvidenceResolver.resolvePredictedRoute(
+            apiSupported = true,
+            targetHeadsetIds = setOf(targetHeadset.id),
+            builtInTypes = BUILTIN_TYPES,
+            predictedDevices = predicted,
+        )
+    }
+
+    private fun handlePlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
+        if (!running || shouldSuspendForCall(audioManager.mode)) return
+        val currentSummary = PlaybackActivitySummary(
+            hasActiveAccessibilityPlayback = configs.any {
+                it.audioAttributes.usage == AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+            },
+            hasActiveCommunicationPlayback = configs.any {
+                val usage = it.audioAttributes.usage
+                usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                    usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+            },
+        )
+        val previousSummary = lastPlaybackSummary
+        lastPlaybackSummary = currentSummary
+        if (!AccessibilityRouteEvidenceResolver.shouldReevaluateOnPlaybackChange(
+                previous = previousSummary,
+                current = currentSummary,
+            )
+        ) {
+            return
+        }
+        if (pollingMode != PollingMode.IDLE) return
+
+        val headset = findConnectedHeadset() ?: return
+        val commDevice = audioManager.communicationDevice ?: return
+        if (commDevice.type !in BUILTIN_TYPES) return
+
+        val predictedRoute = queryPredictedAccessibilityRoute(headset)
+        lastPredictedAccessibilityRoute = predictedRoute
+        if (predictedRoute == PredictedAccessibilityRoute.HEADSET) {
+            Log.i(
+                TAG,
+                "Playback transition observed with built-in comm device, " +
+                    "but predicted accessibility route remains on headset"
+            )
+            return
+        }
+
+        if (shouldCaptureRelatedAppHintForBuiltInRoute()) {
+            relatedAppTracker.recordInterference()
+        }
+        rememberBuiltinRouteEvidence(commDevice.type)
+        if (enhancedModeEnabled) {
+            handleEnhancedBuiltinRouteDetected(headset, commDevice)
+        } else if (shouldUsePassiveClassicBluetoothConfirmation(headset)) {
+            startClassicBluetoothConfirm(
+                headset = headset,
+                builtInType = commDevice.type,
+                reason = "播放活动变化后检测到通信设备仍在${builtinDeviceName(commDevice.type)}",
+            )
+        } else {
+            restoreCommunicationToHeadset(
+                preferredOutputDevice = headset,
+                reason = "播放活动变化后检测到声道仍在${builtinDeviceName(commDevice.type)}",
+            )
+            startRecoveryWindow("播放活动变化触发路由复查", headset)
         }
     }
 
