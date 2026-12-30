@@ -22,6 +22,7 @@ class AudioGuardApp : Application() {
         private const val KEY_ENHANCED_MODE = "enhanced_mode"
         private const val KEY_CLASSIC_BLUETOOTH_SOFT_GUARD = "classic_bluetooth_soft_guard"
         private const val KEY_CLASSIC_BLUETOOTH_WIDEBAND = "classic_bluetooth_wideband"
+        private const val KEY_SHIZUKU_STRATEGY_ENABLED = "shizuku_strategy_enabled"
         private const val KEY_TILE_ADDED = "tile_added"
         private const val KEY_AUTO_START_CONFIRMED = "auto_start_confirmed"
         private const val KEY_BG_RESTRICT_CONFIRMED = "bg_restrict_confirmed"
@@ -88,6 +89,15 @@ class AudioGuardApp : Application() {
 
         fun setClassicBluetoothWidebandEnabled(context: Context, enabled: Boolean) {
             putBooleanSync(context, KEY_CLASSIC_BLUETOOTH_WIDEBAND, enabled)
+        }
+
+        fun isShizukuStrategyEnabled(context: Context): Boolean {
+            return prefs(context)
+                .getBoolean(KEY_SHIZUKU_STRATEGY_ENABLED, false)
+        }
+
+        fun setShizukuStrategyEnabled(context: Context, enabled: Boolean) {
+            putBooleanSync(context, KEY_SHIZUKU_STRATEGY_ENABLED, enabled)
         }
 
         fun isTileAdded(context: Context): Boolean {

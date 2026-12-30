@@ -143,6 +143,11 @@ class AudioRouteMonitor(private val context: Context) {
         callbackHandler = handler,
         onRoutedDeviceChanged = ::handleClassicBluetoothSoftGuardRouteChanged
     )
+    private val shizukuStrategyController = ShizukuStrategyController(
+        context = context.applicationContext,
+        callbackHandler = handler,
+        onStateChanged = ::handleShizukuStateChanged,
+    )
     @Volatile
     private var running = false
 
@@ -364,6 +369,18 @@ class AudioRouteMonitor(private val context: Context) {
             }
 
             if (device?.type in BUILTIN_TYPES) {
+                if (shizukuStrategyController.isActiveOrReady() &&
+                    shizukuStrategyController.applyForHeadset(headset.type, headset.address)
+                ) {
+                    clearBuiltinRouteEvidence()
+                    addLog(
+                        "已通过 Shizuku 锁定无障碍策略到 ${headset.productName}",
+                        code = FixEventCode.RESTORE_SUCCEEDED,
+                        level = FixEventLevel.SUCCESS,
+                    )
+                    reportStatus(GuardStatus.NORMAL)
+                    return@OnCommunicationDeviceChangedListener
+                }
                 val predictedRoute = queryPredictedAccessibilityRoute(headset)
                 lastPredictedAccessibilityRoute = predictedRoute
                 if (!enhancedModeEnabled &&
@@ -477,6 +494,7 @@ class AudioRouteMonitor(private val context: Context) {
                 clearHeldRouteState()
                 clearCommunicationDeviceSafely()
                 tryLeaveCommunicationMode("目标耳机已断开")
+                shizukuStrategyController.restoreIfOwned("目标耳机已断开")
             }
             val headset = removedDevices.firstOrNull { it.type in HEADSET_TYPES && it.isSink }
             if (headset != null) {
@@ -495,6 +513,7 @@ class AudioRouteMonitor(private val context: Context) {
                     clearBuiltinRouteEvidence()
                     clearHeldRouteState()
                     clearCommunicationDeviceSafely()
+                    shizukuStrategyController.restoreIfOwned("耳机全部断开")
                     if (enhancedModeEnabled) {
                         tryLeaveCommunicationMode("耳机全部断开")
                         updateEnhancedState(EnhancedState.WAITING_HEADSET)
@@ -1356,6 +1375,7 @@ class AudioRouteMonitor(private val context: Context) {
                 clearBuiltinRouteEvidence()
                 clearHeldRouteState()
                 stopClassicBluetoothSoftGuard("守护停止")
+                shizukuStrategyController.stop()
                 relatedAppTracker.stop()
                 audioManager.removeOnCommunicationDeviceChangedListener(commDeviceListener)
                 audioManager.unregisterAudioDeviceCallback(deviceCallback)
@@ -1463,6 +1483,45 @@ class AudioRouteMonitor(private val context: Context) {
     fun isClassicBluetoothWidebandEnabled(): Boolean =
         callOnMonitorThread(false) { classicBluetoothState.wideband.enabled }
 
+    fun setShizukuStrategyEnabled(enabled: Boolean) {
+        runOnMonitorThread {
+            shizukuStrategyController.setEnabled(enabled)
+            if (enabled && running && shizukuStrategyController.isActiveOrReady()) {
+                val headset = findConnectedHeadset()
+                if (headset != null) {
+                    shizukuStrategyController.applyForHeadset(headset.type, headset.address)
+                }
+            }
+        }
+    }
+
+    internal fun getShizukuBackendState(): ShizukuBackendState =
+        shizukuStrategyController.getState()
+
+    fun getShizukuStatusSummary(): String =
+        shizukuStrategyController.getSummary()
+
+    private fun handleShizukuStateChanged(
+        newState: ShizukuBackendState,
+        detail: String?,
+    ) {
+        val summary = ShizukuStrategyStateResolver.formatStateSummary(newState, detail)
+        Log.i(TAG, "Shizuku strategy state: $summary")
+        if (running && newState == ShizukuBackendState.READY) {
+            val headset = findConnectedHeadset()
+            if (headset != null) {
+                if (shizukuStrategyController.applyForHeadset(headset.type, headset.address)) {
+                    addLog(
+                        "已通过 Shizuku 锁定无障碍策略到 ${headset.productName}",
+                        code = FixEventCode.RESTORE_SUCCEEDED,
+                        level = FixEventLevel.SUCCESS,
+                    )
+                    reportStatus(GuardStatus.NORMAL)
+                }
+            }
+        }
+    }
+
     fun canManuallyReleaseHeldRoute(): Boolean {
         return callOnMonitorThread(false) {
             hasManualHeldRouteRelease(findConnectedHeadset())
@@ -1490,6 +1549,32 @@ class AudioRouteMonitor(private val context: Context) {
             MonitorSnapshotProjector.publicProjectionInput(
                 snapshot = buildMonitorSnapshot(headset),
                 statusOverride = statusOverride,
+            )
+        }
+    }
+
+    fun getUiStateSnapshot(): UiStateSnapshot {
+        val fallback = UiStateSnapshot(
+            publicProjectionInput = GuardPublicProjectionInput(
+                status = GuardStatus.NO_HEADSET,
+                enhancedState = EnhancedState.DISABLED,
+                enhancedModeEnabled = false,
+                headsetName = null,
+                heldRouteMessage = null,
+                canManuallyReleaseHeldRoute = false,
+            ),
+            commDeviceName = "无",
+            fixLog = emptyList(),
+            relatedAppHint = null,
+        )
+        return callOnMonitorThread(fallback) {
+            val headset = findConnectedHeadset()
+            val snapshot = buildMonitorSnapshot(headset)
+            UiStateSnapshot(
+                publicProjectionInput = MonitorSnapshotProjector.publicProjectionInput(snapshot),
+                commDeviceName = snapshot.communicationDeviceName ?: "无",
+                fixLog = _fixLog.toList(),
+                relatedAppHint = relatedAppTracker.getHint(),
             )
         }
     }

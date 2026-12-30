@@ -119,6 +119,19 @@ private fun AudioGuardScreen() {
     var classicBluetoothWidebandEnabled by remember {
         mutableStateOf(AudioGuardApp.isClassicBluetoothWidebandEnabled(context))
     }
+    var shizukuStrategyEnabled by remember {
+        mutableStateOf(AudioGuardApp.isShizukuStrategyEnabled(context))
+    }
+    var shizukuStatusSummary by remember {
+        mutableStateOf(
+            if (shizukuStrategyEnabled) {
+                ShizukuStrategyStateResolver.formatStateSummary(ShizukuBackendState.BINDING)
+            } else {
+                ShizukuStrategyStateResolver.formatStateSummary(ShizukuBackendState.DISABLED)
+            }
+        )
+    }
+    var shizukuNeedsPermission by remember { mutableStateOf(false) }
     var commDeviceName by remember { mutableStateOf("无") }
     var relatedAppHint by remember { mutableStateOf<RelatedAppHint?>(null) }
     var notificationsEnabled by remember { mutableStateOf(AudioGuardService.areNotificationsEnabled(context)) }
@@ -165,20 +178,30 @@ private fun AudioGuardScreen() {
         enhancedEnabled = AudioGuardApp.isEnhancedModeEnabled(context)
         classicBluetoothSoftGuardEnabled = AudioGuardApp.isClassicBluetoothSoftGuardEnabled(context)
         classicBluetoothWidebandEnabled = AudioGuardApp.isClassicBluetoothWidebandEnabled(context)
+        shizukuStrategyEnabled = AudioGuardApp.isShizukuStrategyEnabled(context)
         notificationsEnabled = AudioGuardService.areNotificationsEnabled(context)
         persistentChannelBlocked = AudioGuardService.isPersistentChannelBlocked(context)
         alertChannelBlocked = AudioGuardService.isAlertChannelBlocked(context)
         val monitor = AudioGuardService.getMonitor()
         if (monitor != null) {
-            publicProjectionInput = monitor.getPublicProjectionInput()
-            fixLog = monitor.fixLog
-            commDeviceName = monitor.getCommunicationDevice()?.productName?.toString() ?: "无"
-            relatedAppHint = monitor.getRelatedAppHint()
+            val uiSnapshot = monitor.getUiStateSnapshot()
+            publicProjectionInput = uiSnapshot.publicProjectionInput
+            fixLog = uiSnapshot.fixLog
+            commDeviceName = uiSnapshot.commDeviceName
+            relatedAppHint = uiSnapshot.relatedAppHint
+            shizukuStatusSummary = monitor.getShizukuStatusSummary()
+            shizukuNeedsPermission =
+                shizukuStrategyEnabled &&
+                    monitor.getShizukuBackendState() == ShizukuBackendState.PERMISSION_REQUIRED
         } else {
             publicProjectionInput = defaultGuardPublicProjectionInput(enhancedEnabled)
             fixLog = emptyList()
             commDeviceName = "无"
             relatedAppHint = null
+            shizukuStatusSummary = ShizukuStrategyStateResolver.formatStateSummary(
+                if (shizukuStrategyEnabled) ShizukuBackendState.BINDING else ShizukuBackendState.DISABLED
+            )
+            shizukuNeedsPermission = false
         }
     }
 
@@ -799,6 +822,41 @@ private fun AudioGuardScreen() {
                             }
                         }
                     )
+
+                    HorizontalDivider()
+
+                    SettingsToggleRow(
+                        checked = shizukuStrategyEnabled,
+                        title = "Shizuku 无障碍策略锁（Android 13–16，实验性）",
+                        summary = "通过 Shizuku 直接把无障碍音频策略固定到耳机，无需通信模式保活和静音音轨，更省电、更稳。状态：$shizukuStatusSummary",
+                        onToggle = { enabled ->
+                            shizukuStrategyEnabled = enabled
+                            AudioGuardApp.setShizukuStrategyEnabled(context, enabled)
+                            AudioGuardService.getMonitor()?.setShizukuStrategyEnabled(enabled)
+                            if (enabled) {
+                                ShizukuStrategyController.requestPermissionIfPossible()
+                            }
+                            scope.launch {
+                                delay(400)
+                                refreshState()
+                            }
+                        }
+                    )
+
+                    if (shizukuNeedsPermission) {
+                        OutlinedButton(
+                            onClick = {
+                                ShizukuStrategyController.requestPermissionIfPossible()
+                                scope.launch {
+                                    delay(500)
+                                    refreshState()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("请求 Shizuku 授权")
+                        }
+                    }
                 }
 
                 SectionSurface(

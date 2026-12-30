@@ -1,0 +1,106 @@
+name: Build Preview APK (No Release)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Signed Preview APK
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve preview metadata
+        id: meta
+        run: |
+          LATEST_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo 'v1.0.8')"
+          VERSION_NAME="${LATEST_TAG#v}"
+          VERSION_CODE="$(git rev-list --count HEAD)"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          APK_NAME="AudioChannelGuard-preview-${VERSION_NAME}-${SHORT_SHA}.apk"
+
+          {
+            echo "version_name=$VERSION_NAME"
+            echo "version_code=$VERSION_CODE"
+            echo "short_sha=$SHORT_SHA"
+            echo "apk_name=$APK_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x app/gradlew
+
+      - name: Decode signing keystore
+        id: signing
+        env:
+          KEYSTORE_FILE_B64: ${{ secrets.KEYSTORE_FILE }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=0
+          for key in KEYSTORE_FILE_B64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              echo "Missing required secret: $key" >&2
+              missing=1
+            fi
+          done
+
+          if [[ "$missing" -ne 0 ]]; then
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/plwd_cn.keystore"
+          echo "$KEYSTORE_FILE_B64" | base64 --decode > "$KEYSTORE_PATH"
+          echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Run debug unit tests
+        working-directory: app
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build signed preview APK
+        working-directory: app
+        env:
+          APP_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          SIGNING_STORE_FILE: ${{ steps.signing.outputs.keystore_path }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew --no-daemon clean assembleRelease
+
+      - name: Prepare preview artifact
+        id: artifact
+        run: |
+          SOURCE_APK="app/app/build/outputs/apk/release/app-release.apk"
+          TARGET_APK="app/app/build/outputs/apk/release/${{ steps.meta.outputs.apk_name }}"
+          cp "$SOURCE_APK" "$TARGET_APK"
+          echo "artifact_path=$TARGET_APK" >> "$GITHUB_OUTPUT"
+
+      - name: Upload preview APK artifact (no GitHub Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.apk_name }}
+          path: ${{ steps.artifact.outputs.artifact_path }}
+          retention-days: 14

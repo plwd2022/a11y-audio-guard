@@ -6,6 +6,7 @@ import android.app.Service
 import android.media.AudioDeviceInfo
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -281,6 +282,58 @@ class AudioRoutingRegressionTest {
         monitor.getStatus()
         assertNull(pending.get(monitor))
         assertFalse(handler.hasCallbacks(marker))
+    }
+
+    @Test fun `predicted accessibility route on headset skips reclaim on api 33`() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val headset = device(1, AudioDeviceInfo.TYPE_WIRED_HEADSET, "usb")
+        val speaker = device(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "speaker")
+        audio.outputs = listOf(headset)
+        audio.available = listOf(headset)
+        audio.route = speaker
+        audio.predicted = listOf(headset)
+        audio.dispatchRouteChanged(speaker)
+        monitor.getStatus()
+        assertEquals(0, audio.requests)
+    }
+
+    @Test fun `predicted accessibility route on builtin speaker still reclaims on api 33`() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val headset = device(1, AudioDeviceInfo.TYPE_WIRED_HEADSET, "usb")
+        val speaker = device(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "speaker")
+        audio.outputs = listOf(headset)
+        audio.available = listOf(headset)
+        audio.route = speaker
+        audio.predicted = listOf(speaker)
+        audio.dispatchRouteChanged(speaker)
+        monitor.getStatus()
+        assertEquals(1, audio.requests)
+    }
+
+    @Test fun `ble audio recovery window uses extended bounded deadline`() {
+        val headset = device(1, AudioDeviceInfo.TYPE_BLE_HEADSET, "ble-buds")
+        audio.outputs = listOf(headset)
+        audio.available = listOf(headset)
+        audio.route = device(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "speaker")
+        val before = SystemClock.elapsedRealtime()
+        assertTrue(monitor.fixNow())
+        val deadline = AudioRouteMonitor::class.java.getDeclaredField("recoveryDeadlineMs")
+            .apply { isAccessible = true }.getLong(monitor)
+        assertTrue(deadline >= before + RecoveryWindowResolver.BLE_AUDIO_WINDOW_MS)
+        assertTrue(deadline <= SystemClock.elapsedRealtime() + RecoveryWindowResolver.BLE_AUDIO_WINDOW_MS)
+    }
+
+    @Test fun `ui state snapshot reads communication device consistently without redundant reads`() {
+        val headset = device(1, AudioDeviceInfo.TYPE_WIRED_HEADSET, "usb")
+        audio.outputs = listOf(headset)
+        audio.available = listOf(headset)
+        audio.route = headset
+        audio.routeReads = 0
+        val snapshot = monitor.getUiStateSnapshot()
+        assertEquals(2, audio.routeReads)
+        assertEquals("usb", snapshot.commDeviceName)
+        assertEquals("usb", snapshot.publicProjectionInput.headsetName)
+        assertEquals(GuardStatus.NORMAL, snapshot.publicProjectionInput.status)
     }
 
     private fun device(id: Int, type: Int, address: String): AudioDeviceInfo {

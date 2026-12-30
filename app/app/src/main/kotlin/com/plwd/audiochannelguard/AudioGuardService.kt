@@ -191,6 +191,7 @@ class AudioGuardService : Service() {
         monitor.setEnhancedModeEnabled(AudioGuardApp.isEnhancedModeEnabled(this))
         monitor.setClassicBluetoothSoftGuardEnabled(AudioGuardApp.isClassicBluetoothSoftGuardEnabled(this))
         monitor.setClassicBluetoothWidebandEnabled(AudioGuardApp.isClassicBluetoothWidebandEnabled(this))
+        monitor.setShizukuStrategyEnabled(AudioGuardApp.isShizukuStrategyEnabled(this))
         monitor.addStatusListener(monitorStatusListener)
         monitor.addEnhancedStateListener(monitorEnhancedStateListener)
 

@@ -24,6 +24,13 @@ internal data class NotificationSnapshotInputs(
     val alertSnapshot: GuardStatusAlertController.Snapshot,
 )
 
+data class UiStateSnapshot(
+    val publicProjectionInput: GuardPublicProjectionInput,
+    val commDeviceName: String,
+    val fixLog: List<FixEvent>,
+    val relatedAppHint: RelatedAppHint?,
+)
+
 internal object MonitorSnapshotProjector {
     fun routeSnapshot(snapshot: MonitorSnapshot): RouteSnapshot {
         return RouteSnapshot(

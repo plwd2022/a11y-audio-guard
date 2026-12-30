@@ -5,3 +5,7 @@
 -keep class com.plwd.audiochannelguard.AudioFixTile
 -keep class com.plwd.audiochannelguard.BootReceiver
 -keep class com.plwd.audiochannelguard.ServiceGuard
+-keep class com.plwd.audiochannelguard.ShizukuStrategyUserService { *; }
+-keep class com.plwd.audiochannelguard.IShizukuStrategyService { *; }
+-keep class com.plwd.audiochannelguard.IShizukuStrategyService$Stub { *; }
+-keep class rikka.shizuku.** { *; }
